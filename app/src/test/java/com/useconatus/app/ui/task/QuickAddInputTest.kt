@@ -8,6 +8,7 @@ import com.useconatus.app.data.sync.TaskEdit.Field
 import com.useconatus.app.data.sync.quickAddTask
 import com.useconatus.app.domain.TokenKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import java.time.LocalDate
 
@@ -67,5 +68,18 @@ class QuickAddInputTest {
         input.submit(context) { _, _ -> }
         assertEquals("", input.value.text)
         assertEquals(Triple("work", "s1", null), input.picks.let { Triple(it.projectId, it.sectionId, it.edit.priority) })
+    }
+
+    @Test fun `selection changes keep picks and preview memoizes recent texts`() {
+        val first = context.preview("Call mom tomorrow")
+        val second = context.preview("Call mom tomorrow p1")
+        assertSame(first, context.preview("Call mom tomorrow"))
+        assertSame(second, context.preview("Call mom tomorrow p1"))
+
+        val input = QuickAddInput(TextFieldValue("Call mom", TextRange(8)))
+        input.edit(TaskEdit(dueDate = Field("2026-11-20")))
+        input.type(context, TextFieldValue("Call mom", TextRange(0, 4)))
+        assertEquals(TextRange(0, 4), input.value.selection)
+        assertEquals("2026-11-20", input.task().dueDate)
     }
 }

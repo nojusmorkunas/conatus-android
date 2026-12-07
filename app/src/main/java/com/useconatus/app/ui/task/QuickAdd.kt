@@ -97,6 +97,7 @@ import com.useconatus.app.data.db.SectionEntity
 import com.useconatus.app.data.sync.QuickAddPicks
 import com.useconatus.app.data.sync.TaskEdit
 import com.useconatus.app.data.sync.quickAddTask
+import com.useconatus.app.domain.QuickAddResult
 import com.useconatus.app.domain.QuickAddToken
 import com.useconatus.app.domain.repeatLabel
 import androidx.compose.runtime.Stable
@@ -133,8 +134,36 @@ import com.useconatus.app.ui.components.tooLong
 
 /** What quick add knows about the account: the project and label names it may recognise, today and the date format. */
 data class QuickAddContext(val projects: List<String>, val labels: List<String>, val today: LocalDate, val dateFormat: String) {
+    // Keep the last two parses so type() hits the cache for both old and new text, and
+    // QuickAddForm / Highlight reuse the same result without reparsing on every recomposition.
+    private val cacheLock = Any()
+    private var lastText: String? = null
+    private var lastResult: QuickAddResult? = null
+    private var prevText: String? = null
+    private var prevResult: QuickAddResult? = null
+
     /** The same reading the task gets when it's added, so what's highlighted is what's saved. */
-    fun preview(text: String) = parseQuickAddPreview(text, today.toString(), projects, labels, dateFormat)
+    fun preview(text: String): QuickAddResult {
+        synchronized(cacheLock) {
+            if (text == lastText) return lastResult!!
+            if (text == prevText) {
+                val hit = prevResult!!
+                prevText = lastText
+                prevResult = lastResult
+                lastText = text
+                lastResult = hit
+                return hit
+            }
+        }
+        val computed = parseQuickAddPreview(text, today.toString(), projects, labels, dateFormat)
+        synchronized(cacheLock) {
+            prevText = lastText
+            prevResult = lastResult
+            lastText = text
+            lastResult = computed
+        }
+        return computed
+    }
 
     companion object {
         fun of(state: TodayState, dateFormat: String) = QuickAddContext(state.projects.map { it.name }, state.labels.map { it.name }, state.today, dateFormat)
@@ -143,7 +172,11 @@ data class QuickAddContext(val projects: List<String>, val labels: List<String>,
 
 /** Quick-add highlighting: recognised text gets a soft background; a priority also takes its colour. */
 private class Highlight(private val context: QuickAddContext, private val ink: Color, private val dark: Boolean) : VisualTransformation {
+    private var lastText: String? = null
+    private var lastTransformed: TransformedText? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
+        if (text.text == lastText) return lastTransformed!!
         val styled = buildAnnotatedString {
             append(text.text)
             context.preview(text.text).tokens.forEach { token ->
@@ -151,7 +184,10 @@ private class Highlight(private val context: QuickAddContext, private val ink: C
                 addStyle(SpanStyle(background = ink.copy(alpha = 0.08f), color = priority?.let { priorityColor(it, dark) } ?: Color.Unspecified), token.start, token.end)
             }
         }
-        return TransformedText(styled, OffsetMapping.Identity)
+        return TransformedText(styled, OffsetMapping.Identity).also {
+            lastText = text.text
+            lastTransformed = it
+        }
     }
 }
 
@@ -205,7 +241,9 @@ internal class QuickAddInput(value: TextFieldValue, picks: QuickAddPicks = Quick
         private set
 
     fun type(context: QuickAddContext, new: TextFieldValue) {
-        picks = picks.without(typedKinds(context.preview(value.text).tokens, context.preview(new.text).tokens))
+        if (new.text != value.text) {
+            picks = picks.without(typedKinds(context.preview(value.text).tokens, context.preview(new.text).tokens))
+        }
         value = new
     }
 
@@ -239,8 +277,12 @@ internal fun rememberQuickAddInput(initial: String) =
     rememberSaveable(saver = QuickAddInput.Saver) { QuickAddInput(TextFieldValue(initial, TextRange(initial.length))) }
 
 /** The kinds of phrase in [after] that [before] didn't have, so typed just now. */
-internal fun typedKinds(before: List<QuickAddToken>, after: List<QuickAddToken>): Set<TokenKind> =
-    after.filter { new -> before.none { it.kind == new.kind && it.value == new.value } }.mapTo(HashSet()) { it.kind }
+internal fun typedKinds(before: List<QuickAddToken>, after: List<QuickAddToken>): Set<TokenKind> {
+    if (after.isEmpty()) return emptySet()
+    if (before.isEmpty()) return after.mapTo(HashSet()) { it.kind }
+    val seen = before.mapTo(HashSet(before.size)) { it.kind to it.value }
+    return after.mapNotNullTo(HashSet()) { if ((it.kind to it.value) in seen) null else it.kind }
+}
 
 /** These picks without the ones that typing [kinds] replaces. Labels and reminders add up instead. */
 internal fun QuickAddPicks.without(kinds: Set<TokenKind>): QuickAddPicks {
@@ -429,7 +471,7 @@ internal fun SubtaskDialog(detail: TaskDetail, today: LocalDate, onDismiss: () -
 @Composable
 fun QuickAddSheet(state: TodayState, projectId: String? = null, sectionId: String? = null, initial: String = "", onAdd: (String, QuickAddPicks) -> Unit, onDismiss: () -> Unit) {
     val format = LocalDatePrefs.current.format
-    val context = remember(state.projects, state.labels, format) { QuickAddContext.of(state, format) }
+    val context = remember(state.projects, state.labels, state.today, format) { QuickAddContext.of(state, format) }
     val app = LocalContext.current.applicationContext as ConatusApplication
     val sections by remember { app.container.db.sections().observeOpen() }.collectAsStateWithLifecycle(emptyList())
     val input = rememberQuickAddInput(initial)
