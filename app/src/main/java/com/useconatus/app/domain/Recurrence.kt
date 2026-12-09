@@ -10,9 +10,33 @@ import java.time.temporal.ChronoUnit
 val WEEKDAY_NAMES = listOf("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
 
 private val EVERY_BANG = Regex("^every![.,!?;:]*$", RegexOption.IGNORE_CASE)
+private val DECIMAL_NUMBER = Regex("^\\d+(?:\\.\\d+)?$")
+private val HALF_NUMBER = Regex("^half(?: an?)?$")
+private val QUARTER_NUMBER = Regex("^(?:a )?quarter(?: of an?)?$")
+private val NUMERIC_ORDINAL = Regex("^(\\d+)(st|nd|rd|th)$")
+private val LEADING_THE = Regex("^the ")
+private val LAST_DAY = Regex("^last days?$")
+private val UNIT = Regex("^(day|week|month|year)s?$")
+private val OF_MONTH = Regex(" of (?:the )?month$")
+private val WORD_AND = Regex("\\band\\b")
+private val DAY_LIST_SPLIT = Regex("\\s*,\\s*(?:and\\s+)?|\\s+and\\s+")
+private val WEEKDAYS_WORD = Regex("^weekdays?$")
+private val WEEKENDS_WORD = Regex("^weekends?$")
+private val WHITESPACE = Regex("\\s+")
+private val INVERTED_MONTHLY = Regex("^(?:the )?(.+?) of (every!?) month$")
+private val ON_MONTH = Regex("^(every!?) month on (?:the )?(.+)$")
+private val MONTHLY_WEEKDAY = Regex("^(last|[1-5](?:st|nd|rd|th)) (\\w+)$")
+private val LEADING_EVERY = Regex("^every!? ")
+private val NTH_DAY = Regex("^(\\d+)(?:st|nd|rd|th)$")
+private val SIMPLE_INTERVAL = Regex("^every!? (\\d+ )?(day|week|month|year)s?$")
+private val INTERVAL_BODY = Regex("^(?:(\\d+) )?(day|week|month|year)s?$")
+private val INTERVAL_OR_UNIT = Regex("^(\\d+ )?(day|week|month|year)s?$")
+
+private fun isTrailingPunct(c: Char) = c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':'
+private fun isSentencePunct(c: Char) = c == '.' || c == '!' || c == '?' || c == ';' || c == ':'
 
 /** Punctuation stays in source ranges and is removed only from matching copies. The ! in every! is syntax. */
-fun cleanWord(word: String): String = if (EVERY_BANG.matches(word)) "every!" else word.replace(Regex("[.,!?;:]+$"), "")
+fun cleanWord(word: String): String = if (EVERY_BANG.matches(word)) "every!" else word.trimEnd(::isTrailingPunct)
 
 /** 0 for Sunday to 6 for Saturday, or -1. */
 fun weekdayIndex(word: String): Int {
@@ -28,10 +52,10 @@ private val TENS = listOf("", "", "twenty", "thirty", "forty", "fifty", "sixty",
 
 fun numberValue(text: String): Double? {
     val value = text.lowercase().trim().replace("-", " ")
-    if (Regex("^\\d+(?:\\.\\d+)?$").matches(value)) return value.toDouble().takeIf { it.isFinite() }
+    if (DECIMAL_NUMBER.matches(value)) return value.toDouble().takeIf { it.isFinite() }
     if (value == "a" || value == "an") return 1.0
-    if (Regex("^half(?: an?)?$").matches(value)) return 0.5
-    if (Regex("^(?:a )?quarter(?: of an?)?$").matches(value)) return 0.25
+    if (HALF_NUMBER.matches(value)) return 0.5
+    if (QUARTER_NUMBER.matches(value)) return 0.25
     val small = SMALL.indexOf(value)
     if (small >= 0) return small.toDouble()
     val parts = value.split(" ")
@@ -53,7 +77,7 @@ private val ORDINALS = listOf(
 
 fun ordinalValue(text: String): Int? {
     val value = text.lowercase().replace("-", " ")
-    Regex("^(\\d+)(st|nd|rd|th)$").find(value)?.let { numeric ->
+    NUMERIC_ORDINAL.find(value)?.let { numeric ->
         val n = numeric.groupValues[1].toIntOrNull() ?: return null
         return if (n in 1..31 && ordinal(n) == value) n else null
     }
@@ -72,7 +96,7 @@ private val ALIASES = mapOf(
 )
 
 private fun monthlyAnchor(text: String): String? {
-    val words = text.replace(Regex("^the "), "").split(" ")
+    val words = text.replace(LEADING_THE, "").split(" ")
     val day = weekdayIndex(words.last())
     if (day >= 0) {
         val position = words.dropLast(1).joinToString(" ")
@@ -80,21 +104,19 @@ private fun monthlyAnchor(text: String): String? {
         val nth = ordinalValue(position)
         return if (nth != null && nth <= 5) "${ordinal(nth)} ${WEEKDAY_NAMES[day]}" else null
     }
-    if (Regex("^last days?$").matches(text)) return "last day"
-    return ordinalValue(text.replace(Regex("^the "), ""))?.let(::ordinal)
+    if (LAST_DAY.matches(text)) return "last day"
+    return ordinalValue(text.replace(LEADING_THE, ""))?.let(::ordinal)
 }
 
-private val UNIT = Regex("^(day|week|month|year)s?$")
-
 private fun parseRuleBody(words: List<String>): String? {
-    val text = words.joinToString(" ").replace(Regex("^the "), "").replace(Regex(" of (?:the )?month$"), "")
+    val text = words.joinToString(" ").replace(LEADING_THE, "").replace(OF_MONTH, "")
     // A bare "second" can be a time unit; it isn't enough to infer the 2nd of a month.
     val anchored = if (text == "second") null else monthlyAnchor(text)
     if (anchored != null) return anchored
 
     // A list is one rule, unique and Monday-first, never just its first weekday.
-    if (text.contains(",") || Regex("\\band\\b").containsMatchIn(text)) {
-        val days = text.split(Regex("\\s*,\\s*(?:and\\s+)?|\\s+and\\s+")).map(::weekdayIndex)
+    if (text.contains(",") || WORD_AND.containsMatchIn(text)) {
+        val days = text.split(DAY_LIST_SPLIT).map(::weekdayIndex)
         if (days.size < 2 || days.any { it < 0 }) return null
         return days.distinct().sortedBy { (it + 6) % 7 }.joinToString(", ") { WEEKDAY_NAMES[it] }
     }
@@ -102,8 +124,8 @@ private fun parseRuleBody(words: List<String>): String? {
         val word = words[0]
         val day = weekdayIndex(word)
         if (day >= 0) return WEEKDAY_NAMES[day]
-        if (Regex("^weekdays?$").matches(word)) return "weekday"
-        if (Regex("^weekends?$").matches(word)) return "saturday, sunday"
+        if (WEEKDAYS_WORD.matches(word)) return "weekday"
+        if (WEEKENDS_WORD.matches(word)) return "saturday, sunday"
         if (word == "fortnight") return "2 weeks"
         return UNIT.find(word)?.groupValues?.get(1)
     }
@@ -123,12 +145,12 @@ private fun parseRuleBody(words: List<String>): String? {
  * schedule from the day the task is completed. Canonical rules parse to themselves.
  */
 fun parseRecurrence(text: String): String? {
-    val normalized = text.trim().lowercase().replace(Regex("[.!?;:]+$"), "").replace(Regex("\\s+"), " ")
+    val normalized = text.trim().lowercase().trimEnd(::isSentencePunct).replace(WHITESPACE, " ")
     ALIASES[normalized]?.let { return "every $it" }
-    Regex("^(?:the )?(.+?) of (every!?) month$").find(normalized)?.let { inverted ->
+    INVERTED_MONTHLY.find(normalized)?.let { inverted ->
         return monthlyAnchor(inverted.groupValues[1])?.let { "${inverted.groupValues[2]} $it" }
     }
-    Regex("^(every!?) month on (?:the )?(.+)$").find(normalized)?.let { onMonth ->
+    ON_MONTH.find(normalized)?.let { onMonth ->
         return monthlyAnchor(onMonth.groupValues[2])?.let { "${onMonth.groupValues[1]} $it" }
     }
     val parts = normalized.split(" ")
@@ -154,7 +176,7 @@ fun nextOccurrence(rule: String, from: String, today: String): String {
     val now = date(today)
     val floor = maxOf(start, now)
 
-    val monthlyWeekday = Regex("^(last|[1-5](?:st|nd|rd|th)) (\\w+)$").find(words.drop(1).joinToString(" "))
+    val monthlyWeekday = MONTHLY_WEEKDAY.find(words.drop(1).joinToString(" "))
     val monthlyDay = monthlyWeekday?.let { weekdayIndex(it.groupValues[2]) } ?: -1
     if (monthlyWeekday != null && monthlyDay >= 0) {
         for (offset in 0L until 24L) {
@@ -174,7 +196,7 @@ fun nextOccurrence(rule: String, from: String, today: String): String {
     }
 
     if (canonical.contains(",")) {
-        val days = canonical.replace(Regex("^every!? "), "").split(", ").map(::weekdayIndex)
+        val days = canonical.replace(LEADING_EVERY, "").split(", ").map(::weekdayIndex)
         return floor.plusDays(days.minOf { ((it - floor.weekday() + 7) % 7).takeIf { d -> d != 0 } ?: 7 }.toLong()).toString()
     }
 
@@ -194,7 +216,7 @@ fun nextOccurrence(rule: String, from: String, today: String): String {
     }
 
     // "last day" and "<Nth>": that day each month, clamped to the month's length.
-    val nth = Regex("^(\\d+)(?:st|nd|rd|th)$").find(words[1])
+    val nth = NTH_DAY.find(words[1])
     if (words[1] == "last" || nth != null) {
         val wanted = nth?.groupValues?.get(1)?.toInt() ?: 31
         var month = floor.withDayOfMonth(1)
@@ -240,7 +262,7 @@ fun nextOccurrenceWithinEnd(rule: String, from: String, today: String, endDate: 
 /** The date a rule starts on when no date was given: today for intervals, else the next matching day. */
 fun firstOccurrence(rule: String, today: String): String {
     val canonical = parseRecurrence(rule) ?: throw IllegalArgumentException("Unsupported recurrence: $rule")
-    return if (Regex("^every!? (\\d+ )?(day|week|month|year)s?$").matches(canonical)) today else nextOccurrence(canonical, today, today)
+    return if (SIMPLE_INTERVAL.matches(canonical)) today else nextOccurrence(canonical, today, today)
 }
 
 /** A rule as the repeat picker's choices, so repeats can be set without typing them. */
@@ -273,7 +295,7 @@ fun repeatParts(rule: String): RepeatParts? {
     val canonical = parseRecurrence(rule) ?: return null
     val fromCompletion = canonical.startsWith("every! ")
     val body = canonical.substringAfter(" ")
-    val interval = Regex("^(?:(\\d+) )?(day|week|month|year)s?$").find(body)
+    val interval = INTERVAL_BODY.find(body)
     val days = body.removePrefix("other ").split(", ").map(::weekdayIndex)
     return when {
         interval != null -> RepeatParts(interval.groupValues[2], interval.groupValues[1].toIntOrNull() ?: 1, fromCompletion = fromCompletion)
@@ -290,7 +312,7 @@ fun repeatLabel(rule: String): String {
     fun named(words: String) = words.split(" ").joinToString(" ") { if (weekdayIndex(it) >= 0) it.replaceFirstChar(Char::uppercase) else it }
     val days = body.split(", ").map(::named)
     val words = when {
-        Regex("^(\\d+ )?(day|week|month|year)s?$").matches(body) || body == "weekday" || body.startsWith("other ") -> named(body)
+        INTERVAL_OR_UNIT.matches(body) || body == "weekday" || body.startsWith("other ") -> named(body)
         days.all { weekdayIndex(it) >= 0 } -> if (days.size == 1) days[0] else days.dropLast(1).joinToString(", ") + " and " + days.last()
         else -> "month on the ${named(body)}"
     }

@@ -1,0 +1,1 @@
+Typing long tasks in quick add stays responsive instead of slowing down as more words are added.

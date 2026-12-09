@@ -2,6 +2,7 @@ package com.useconatus.app.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 // The server's lib/parser tests, ported: both parsers must read text the same way.
@@ -148,6 +149,32 @@ class QuickAddParserTest {
     @Test fun `oversized phrases stay literal instead of throwing`() {
         assertEquals(emptyList<QuickAddToken>(), parseQuickAddPreview("Plan in 99999999999999999999 days for 999h", TODAY).tokens)
         assertEquals(1440, parseQuickAddPreview("Plan for 24h", TODAY).parsed.durationMinutes)
+    }
+
+    @Test fun `matchDate cleans raw punctuation and case directly`() {
+        assertEquals(DateMatch("2026-07-15", 2), matchDate(listOf("On", "Tomorrow,"), 0, TODAY))
+        assertEquals(DateMatch("2026-07-16", 3), matchDate(listOf("day after", "tomorrow"), 0, TODAY))
+        assertEquals(DateMatch("invalid", 1), matchDate(listOf("today"), 0, "invalid"))
+        assertNull(matchDate(listOf("today"), 5, TODAY))
+    }
+
+    @Test fun `long task and long punctuation runs parse cleanly without quadratic blowup`() {
+        val filler = "Review the quarterly budget spreadsheet with finance on every project update for accounting "
+        val longText = filler.repeat(10) + "tomorrow at 9am p2 #Work @urgent"
+        val result = parseQuickAddPreview(longText, TODAY, listOf("Work", "Home"), listOf("urgent", "later"))
+        assertEquals("2026-07-15", result.parsed.dueDate)
+        assertEquals("09:00", result.parsed.dueTime)
+        assertEquals(2, result.parsed.priority)
+        assertEquals("Work", result.parsed.projectName)
+        assertEquals(listOf("urgent"), result.parsed.labelNames)
+
+        // Long punctuation run ending in a letter must not trigger regex backtracking in cleanWord().
+        val punctRun = ".".repeat(8_000) + "a tomorrow"
+        val startNanos = System.nanoTime()
+        val punctResult = parseQuickAddPreview(punctRun, TODAY)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+        assertEquals("2026-07-15", punctResult.parsed.dueDate)
+        assertTrue("Expected linear cleanWord on 8k punctuation run, took ${elapsedMs}ms", elapsedMs < 1_000L)
     }
 }
 
